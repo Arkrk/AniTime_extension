@@ -1,0 +1,6 @@
+node_modules/
+dist/
+release/
+channels/
+*.zip
+.DS_Store
