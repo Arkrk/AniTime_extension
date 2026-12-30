@@ -1,11 +1,12 @@
 /**
  * 拡張機能の Background Service Worker
- * EMWUI タブ起動、ワンショット注入タスク管理、自動入力スクリプトの注入制御を担当する
+ * EMWUI タブの再利用・新規起動、ワンショット注入タスク管理、自動入力スクリプトの注入制御を担当する
  */
 
 import {
   PENDING_TTL_MS,
   SESSION_PENDING_PREFIX,
+  SESSION_RATE_LIMIT_KEY,
   getActiveEmwuiEndpoint,
   isAllowedAniTimeSenderUrl,
   loadSettings,
@@ -18,19 +19,54 @@ const MIN_REQUEST_INTERVAL_MS = 800;
 const MAX_PENDING_TASKS = 5;
 const RECENT_REQUEST_ID_TTL_MS = 30 * 1000;
 
-let lastOpenRequestAt = 0;
-const recentRequestIds = new Map<string, number>();
+interface RateLimitState {
+  lastOpenRequestAt: number;
+  recentRequestIds: Record<string, number>;
+}
 
 /**
- * 期限切れの直近リクエスト ID 記録を削除する
- * @param now 現在時刻（ミリ秒）
+ * タブIDに対応する session storage キーを生成する
+ * @param tabId タブID
+ * @returns ストレージキー文字列
  */
-function pruneRecentRequestIds(now: number): void {
-  for (const [id, timestamp] of recentRequestIds.entries()) {
-    if (now - timestamp > RECENT_REQUEST_ID_TTL_MS) {
-      recentRequestIds.delete(id);
+function pendingKey(tabId: number): string {
+  return `${SESSION_PENDING_PREFIX}${tabId}`;
+}
+
+/**
+ * レートリミット状態を chrome.storage.session から読み込み、期限切れ ID を整理して返す
+ * Service Worker 再起動をまたいでも状態が維持されるようグローバル変数ではなく session storage を使用する
+ * @param now 現在時刻（ミリ秒）
+ * @returns 整理済みのレートリミット状態
+ */
+async function loadRateLimitState(now: number): Promise<RateLimitState> {
+  const stored = await chrome.storage.session.get(SESSION_RATE_LIMIT_KEY);
+  const raw = stored[SESSION_RATE_LIMIT_KEY] as Partial<RateLimitState> | undefined;
+  const lastOpenRequestAt =
+    typeof raw?.lastOpenRequestAt === "number" && Number.isFinite(raw.lastOpenRequestAt)
+      ? raw.lastOpenRequestAt
+      : 0;
+  const recentRequestIds: Record<string, number> = {};
+
+  if (raw?.recentRequestIds && typeof raw.recentRequestIds === "object") {
+    for (const [id, timestamp] of Object.entries(raw.recentRequestIds)) {
+      if (typeof timestamp === "number" && now - timestamp <= RECENT_REQUEST_ID_TTL_MS) {
+        recentRequestIds[id] = timestamp;
+      }
     }
   }
+
+  return { lastOpenRequestAt, recentRequestIds };
+}
+
+/**
+ * レートリミット状態を chrome.storage.session へ保存する
+ * @param state 保存するレートリミット状態
+ */
+async function saveRateLimitState(state: RateLimitState): Promise<void> {
+  await chrome.storage.session.set({
+    [SESSION_RATE_LIMIT_KEY]: state,
+  });
 }
 
 /**
@@ -60,21 +96,147 @@ async function cleanupExpiredPendingTasks(): Promise<number> {
 }
 
 /**
- * タブIDに対応する session storage キーを生成する
- * @param tabId タブID
- * @returns ストレージキー文字列
+ * 対象 URL が EMWUI 3（SPA 構成）を指しているかどうかを判定する
+ * @param parsed 解析済み URL
+ * @returns EMWUI 3 の場合は true
  */
-function pendingKey(tabId: number): string {
-  return `${SESSION_PENDING_PREFIX}${tabId}`;
+function isEmwui3Url(parsed: URL): boolean {
+  return parsed.hash.length > 0 || /\/e3\/?$/i.test(parsed.pathname);
 }
 
 /**
- * 自動予約リクエストを処理し、EMWUI タブを起動して注入タスクを予約する
+ * パス文字列の末尾スラッシュを揃えたベースディレクトリパスを返す
+ * 例: "/EMWUI/autoaddepginfo.html" → "/EMWUI/"、"/E3" → "/E3/"
+ * @param pathname URL の pathname
+ * @returns 末尾スラッシュ付きのベースディレクトリパス
+ */
+function getBaseDirectoryPath(pathname: string): string {
+  if (!pathname || pathname === "/") {
+    return "/";
+  }
+  if (pathname.endsWith("/")) {
+    return pathname;
+  }
+  const lastSlash = pathname.lastIndexOf("/");
+  const lastSegment = pathname.slice(lastSlash + 1);
+  if (lastSegment.includes(".")) {
+    return pathname.slice(0, lastSlash + 1);
+  }
+  return `${pathname}/`;
+}
+
+/**
+ * 接続先 URL と同一の EMWUI（EMWUI 3 / 従来の EMWUI）を開いている既存タブを優先度付きで検索する
+ * - EMWUI 3: 同一 origin + 同一ベースパス（例: /E3/）のタブを対象とし、#watch（視聴ページ）は保護のため除外
+ * - 従来の EMWUI: 同一 origin + 同一ベースディレクトリ（例: /EMWUI/）配下のタブを対象とする
+ * @param targetUrl 正規化済みの接続先 URL
+ * @param originPattern 接続先のオリジンパターン（例: https://host:5500/*）
+ * @param preferredWindowId 優先するウィンドウ ID（送信元タブのウィンドウ）
+ * @returns 再利用対象のタブ（見つからない場合は null）
+ */
+async function findReusableEmwuiTab(
+  targetUrl: URL,
+  originPattern: string,
+  preferredWindowId?: number
+): Promise<chrome.tabs.Tab | null> {
+  let candidates: chrome.tabs.Tab[];
+  try {
+    candidates = await chrome.tabs.query({ url: originPattern });
+  } catch {
+    return null;
+  }
+
+  const targetIsEmwui3 = isEmwui3Url(targetUrl);
+  const targetBaseDir = getBaseDirectoryPath(targetUrl.pathname);
+
+  let bestTab: chrome.tabs.Tab | null = null;
+  let bestScore = -1;
+
+  for (const tab of candidates) {
+    if (typeof tab.id !== "number" || !tab.url) {
+      continue;
+    }
+
+    let parsedTab: URL;
+    try {
+      parsedTab = new URL(tab.url);
+    } catch {
+      continue;
+    }
+
+    if (parsedTab.origin !== targetUrl.origin) {
+      continue;
+    }
+
+    let score = 0;
+
+    if (targetIsEmwui3) {
+      // EMWUI 3 は同一ベースパス（例: /E3/）のみ再利用対象とし、従来の EMWUI と混線させない
+      if (getBaseDirectoryPath(parsedTab.pathname) !== targetBaseDir) {
+        continue;
+      }
+      // リアルタイム視聴・録画再生ページ（#watch）は遷移で再生が停止するため除外する
+      if (parsedTab.hash.toLowerCase() === "#watch") {
+        continue;
+      }
+      // 既に自動予約ページ（#autoaddepg 等）を開いているタブを最優先
+      score += parsedTab.hash === targetUrl.hash ? 30 : 10;
+      if (tab.status === "complete") {
+        score += 2;
+      }
+    } else {
+      // 従来の EMWUI は同一ベースディレクトリ（例: /EMWUI/）配下のみ対象とする
+      if (!parsedTab.pathname.startsWith(targetBaseDir)) {
+        continue;
+      }
+      if (parsedTab.pathname === targetUrl.pathname) {
+        score += parsedTab.search ? 15 : 30;
+      } else {
+        score += 10;
+      }
+    }
+
+    if (typeof preferredWindowId === "number" && tab.windowId === preferredWindowId) {
+      score += 5;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTab = tab;
+    }
+  }
+
+  return bestTab;
+}
+
+/**
+ * 指定タブへ自動入力スクリプトを注入する（失敗時は保留タスクを掃除する）
+ * @param tabId 注入先タブ ID
+ */
+async function injectAdapterScript(tabId: number): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["assets/emwui-adapter.js"],
+    });
+  } catch (error) {
+    console.warn(
+      "Failed to inject emwui-adapter:",
+      error instanceof Error ? error.message : String(error)
+    );
+    await chrome.storage.session.remove(pendingKey(tabId));
+  }
+}
+
+/**
+ * 自動予約リクエストを処理し、既存タブ再利用または新規タブ起動で自動入力タスクを実行する
  * @param rawPayload アプリ側から届いた生ペイロード
+ * @param senderWindowId 送信元タブが属するウィンドウ ID（任意）
  * @returns 実行結果オブジェクト
  */
 async function handleOpenAutoReserve(
-  rawPayload: unknown
+  rawPayload: unknown,
+  senderWindowId?: number
 ): Promise<{ ok: boolean; code?: string; message: string }> {
   const payload = validateAutoReservePayload(rawPayload);
   if (!payload) {
@@ -86,10 +248,13 @@ async function handleOpenAutoReserve(
   }
 
   const now = Date.now();
-  pruneRecentRequestIds(now);
+  const rateLimit = await loadRateLimitState(now);
 
   // 短時間の連打・重複リクエストを制限し、意図しない大量タブ起動や連続登録を防止する
-  if (recentRequestIds.has(payload.requestId) || now - lastOpenRequestAt < MIN_REQUEST_INTERVAL_MS) {
+  if (
+    Object.prototype.hasOwnProperty.call(rateLimit.recentRequestIds, payload.requestId) ||
+    now - rateLimit.lastOpenRequestAt < MIN_REQUEST_INTERVAL_MS
+  ) {
     return {
       ok: false,
       code: "RATE_LIMITED",
@@ -130,8 +295,78 @@ async function handleOpenAutoReserve(
     };
   }
 
-  lastOpenRequestAt = now;
-  recentRequestIds.set(payload.requestId, now);
+  rateLimit.lastOpenRequestAt = now;
+  rateLimit.recentRequestIds[payload.requestId] = now;
+  await saveRateLimitState(rateLimit);
+
+  const targetUrl = new URL(normalizedUrl.url);
+  const targetIsEmwui3 = isEmwui3Url(targetUrl);
+
+  // 「常に新しいタブで開く」が OFF の場合は既存タブを再利用する
+  const reusableTab = settings.alwaysOpenNewTab
+    ? null
+    : await findReusableEmwuiTab(targetUrl, normalizedUrl.originPattern, senderWindowId);
+
+  if (reusableTab && typeof reusableTab.id === "number") {
+    const tabId = reusableTab.id;
+    const isLoaded = reusableTab.status === "complete";
+    const task: PendingAutoReserveTask = {
+      createdAt: Date.now(),
+      targetOrigin: normalizedUrl.origin,
+      reusedTab: isLoaded,
+      payload,
+      settings,
+    };
+
+    await chrome.storage.session.set({
+      [pendingKey(tabId)]: task,
+    });
+
+    if (typeof reusableTab.windowId === "number") {
+      try {
+        await chrome.windows.update(reusableTab.windowId, { focused: true });
+      } catch {
+        // ウィンドウの前面化に失敗してもタブ操作自体は継続する
+      }
+    }
+
+    if (targetIsEmwui3) {
+      let needsHashUpdate = true;
+      if (reusableTab.url) {
+        try {
+          const parsedTab = new URL(reusableTab.url);
+          needsHashUpdate =
+            parsedTab.hash !== targetUrl.hash || parsedTab.search.length > 0;
+        } catch {
+          needsHashUpdate = true;
+        }
+      }
+
+      if (needsHashUpdate) {
+        await chrome.tabs.update(tabId, { url: normalizedUrl.url, active: true });
+      } else {
+        await chrome.tabs.update(tabId, { active: true });
+      }
+
+      // EMWUI 3 の読み込み済みタブでは SPA 遷移/同一ハッシュのため onUpdated(complete) が発火しないので即時注入する
+      if (isLoaded) {
+        await injectAdapterScript(tabId);
+      }
+    } else {
+      // 従来の EMWUI は前回の入力値・完了画面が残っている可能性があるため新規フォームへ遷移または再読み込みする
+      if (reusableTab.url === normalizedUrl.url) {
+        await chrome.tabs.update(tabId, { active: true });
+        await chrome.tabs.reload(tabId);
+      } else {
+        await chrome.tabs.update(tabId, { url: normalizedUrl.url, active: true });
+      }
+    }
+
+    return {
+      ok: true,
+      message: "EDCBの自動予約画面を開きました",
+    };
+  }
 
   const createdTab = await chrome.tabs.create({
     url: normalizedUrl.url,
@@ -149,6 +384,7 @@ async function handleOpenAutoReserve(
   const task: PendingAutoReserveTask = {
     createdAt: Date.now(),
     targetOrigin: normalizedUrl.origin,
+    reusedTab: false,
     payload,
     settings,
   };
@@ -237,18 +473,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       return;
     }
 
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ["assets/emwui-adapter.js"],
-      });
-    } catch (error) {
-      console.warn(
-        "Failed to inject emwui-adapter:",
-        error instanceof Error ? error.message : String(error)
-      );
-      await chrome.storage.session.remove(key);
-    }
+    await injectAdapterScript(tabId);
   })();
 });
 
@@ -280,7 +505,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return false;
     }
-    void handleOpenAutoReserve(msg.payload).then(sendResponse);
+    void (async () => {
+      try {
+        const result = await handleOpenAutoReserve(msg.payload, sender.tab?.windowId);
+        sendResponse(result);
+      } catch (error) {
+        sendResponse({
+          ok: false,
+          code: "UNEXPECTED_ERROR",
+          message:
+            error instanceof Error
+              ? error.message
+              : "自動予約処理中に予期しないエラーが発生しました。",
+        });
+      }
+    })();
     return true;
   }
 
@@ -290,9 +529,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false, task: null });
       return false;
     }
-    void consumePendingTask(tabId, sender.url || sender.tab?.url).then((task) => {
-      sendResponse({ ok: Boolean(task), task });
-    });
+    void (async () => {
+      try {
+        const task = await consumePendingTask(tabId, sender.url || sender.tab?.url);
+        sendResponse({ ok: Boolean(task), task });
+      } catch {
+        sendResponse({ ok: false, task: null });
+      }
+    })();
     return true;
   }
 

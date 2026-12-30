@@ -766,6 +766,27 @@ export function OptionsApp() {
                   }
                 />
               </div>
+
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <Label
+                    htmlFor="setting-always-open-new-tab"
+                    className="font-medium text-base cursor-pointer"
+                  >
+                    常に新しいタブで開く
+                  </Label>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    EMWUI を開いている既存のタブを再利用せず、常に新しいタブで開きます。
+                  </p>
+                </div>
+                <Switch
+                  id="setting-always-open-new-tab"
+                  checked={settings.alwaysOpenNewTab}
+                  onCheckedChange={(checked) =>
+                    setSettings((prev) => ({ ...prev, alwaysOpenNewTab: checked }))
+                  }
+                />
+              </div>
             </div>
           </section>
 

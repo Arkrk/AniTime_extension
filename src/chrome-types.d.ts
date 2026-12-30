@@ -67,6 +67,7 @@ declare namespace chrome {
   namespace tabs {
     interface Tab {
       id?: number;
+      windowId?: number;
       url?: string;
       status?: string;
       active?: boolean;
@@ -78,7 +79,16 @@ declare namespace chrome {
     }
 
     function create(createProperties: { url?: string; active?: boolean }): Promise<Tab>;
-    function query(queryInfo: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>;
+    function update(
+      tabId: number,
+      updateProperties: { url?: string; active?: boolean }
+    ): Promise<Tab>;
+    function reload(tabId: number): Promise<void>;
+    function query(queryInfo: {
+      active?: boolean;
+      currentWindow?: boolean;
+      url?: string | string[];
+    }): Promise<Tab[]>;
 
     const onUpdated: {
       addListener(callback: (tabId: number, changeInfo: TabChangeInfo, tab: Tab) => void): void;
@@ -87,6 +97,13 @@ declare namespace chrome {
     const onRemoved: {
       addListener(callback: (tabId: number) => void): void;
     };
+  }
+
+  namespace windows {
+    function update(
+      windowId: number,
+      updateInfo: { focused?: boolean }
+    ): Promise<unknown>;
   }
 
   namespace scripting {

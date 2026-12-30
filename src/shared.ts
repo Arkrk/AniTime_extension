@@ -4,6 +4,7 @@
 
 export const STORAGE_KEY_SETTINGS = "anitime_edcb_settings_v1";
 export const SESSION_PENDING_PREFIX = "pending_auto_reserve_tab_";
+export const SESSION_RATE_LIMIT_KEY = "anitime_edcb_rate_limit_v1";
 export const PENDING_TTL_MS = 2 * 60 * 1000;
 
 /**
@@ -88,6 +89,7 @@ export interface ImportedServiceEntry {
 export interface ExtensionSettings {
   emwuiEndpoints: EmwuiEndpoint[];
   activeEmwuiEndpointId: string;
+  alwaysOpenNewTab: boolean;
   showAutofillBanner: boolean;
   autoSubmit: boolean;
   serviceMatchMode: ServiceMatchMode;
@@ -162,6 +164,7 @@ export interface AutoReservePayload {
 export interface PendingAutoReserveTask {
   createdAt: number;
   targetOrigin: string;
+  reusedTab?: boolean;
   payload: AutoReservePayload;
   settings: ExtensionSettings;
 }
@@ -193,6 +196,7 @@ export const FOLDER_MACRO_DEFINITIONS: ReadonlyArray<{
 export const DEFAULT_EXTENSION_SETTINGS: ExtensionSettings = {
   emwuiEndpoints: [],
   activeEmwuiEndpointId: "",
+  alwaysOpenNewTab: false,
   showAutofillBanner: true,
   autoSubmit: false,
   serviceMatchMode: "primary_only",
@@ -858,6 +862,7 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
   return {
     emwuiEndpoints,
     activeEmwuiEndpointId,
+    alwaysOpenNewTab: Boolean(r.alwaysOpenNewTab),
     showAutofillBanner: typeof r.showAutofillBanner === "boolean" ? r.showAutofillBanner : true,
     autoSubmit: Boolean(r.autoSubmit),
     serviceMatchMode: r.serviceMatchMode === "all_subchannels" ? "all_subchannels" : "primary_only",

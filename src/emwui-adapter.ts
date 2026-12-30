@@ -94,6 +94,7 @@ import { expandFolderTemplate } from "./shared";
   }
 
   interface PendingTask {
+    reusedTab?: boolean;
     payload: AutoReservePayload;
     settings: ExtensionSettings;
   }
@@ -1741,10 +1742,12 @@ import { expandFolderTemplate } from "./shared";
   /**
    * EMWUI 3 の初回初期化（init の loadAll / restoreSidePanel）および
    * SSE 接続直後の初回データ同期（eventSource.onopen 完了時の restoreSidePanel）が終わるまで待機する
-   * ※ 完了前にサイドパネルを開くと、同期完了時の restoreSidePanel() により自動で閉じられてしまうため
+   * 既存タブ再利用時（reusedTab=true）は初回ローディングが入らないため、#autoaddepg 描画済みかつ
+   * アクティブなローディングバーが表示されていなければ即座に続行する
    * @param timeoutMs 最大待機ミリ秒
+   * @param reusedTab 既存タブの再利用かどうか
    */
-  async function waitForEmwui3InitialLoad(timeoutMs = 20000): Promise<void> {
+  async function waitForEmwui3InitialLoad(timeoutMs = 20000, reusedTab = false): Promise<void> {
     const start = Date.now();
     let idleStableSince: number | null = null;
     let errorOnlySince: number | null = null;
@@ -1756,11 +1759,11 @@ import { expandFolderTemplate } from "./shared";
       );
       const hasMainLoading = Boolean(document.querySelector("main .loading-indicator"));
 
-      // まず init() の loadAll() で #autoaddepg の描画（追加ボタン・件数チップ）が完了するのを待つ
+      // まず #autoaddepg の描画（追加ボタン・件数チップ）が完了するのを待つ
       if (!addBtn || !hasTotalCountChip || hasMainLoading) {
         idleStableSince = null;
         errorOnlySince = null;
-        await delay(100);
+        await delay(reusedTab ? 50 : 100);
         continue;
       }
 
@@ -1768,8 +1771,11 @@ import { expandFolderTemplate } from "./shared";
         "body > header progress, header.fixed progress"
       );
 
-      // ヘッダーのプログレスバーが非表示（isOnline && !loading）または存在しない場合は同期完了
+      // ヘッダーのプログレスバーが非表示（isOnline && !loading）または存在しない場合は準備完了
       if (!progress || !isElementDisplayed(progress)) {
+        if (reusedTab) {
+          return;
+        }
         errorOnlySince = null;
         if (idleStableSince === null) {
           idleStableSince = Date.now();
@@ -1789,6 +1795,9 @@ import { expandFolderTemplate } from "./shared";
 
       // 省データモード（dataSaver && !loading）は SSE を使わず value="100" で静止するため完了とみなす
       if (isDataSaverIdle) {
+        if (reusedTab) {
+          return;
+        }
         errorOnlySince = null;
         if (idleStableSince === null) {
           idleStableSince = Date.now();
@@ -1800,8 +1809,11 @@ import { expandFolderTemplate } from "./shared";
         continue;
       }
 
-      // SSE 未接続エラーが長時間続く環境（オフライン等）ではハングを避けて続行する
+      // 既存タブ再利用時にオフラインエラー表示のままになっている場合は初回同期を待たずに続行する
       if (isOfflineError) {
+        if (reusedTab) {
+          return;
+        }
         idleStableSince = null;
         if (errorOnlySince === null) {
           errorOnlySince = Date.now();
@@ -1813,7 +1825,7 @@ import { expandFolderTemplate } from "./shared";
         continue;
       }
 
-      // SSE 接続直後の初回データ同期中（isOnline && loading）のため完了まで静かに待機する
+      // アクティブなデータ同期中（isOnline && loading：初回ロードまたは復帰時の再接続同期）のみ完了まで待機する
       idleStableSince = null;
       errorOnlySince = null;
       await delay(100);
@@ -1821,11 +1833,43 @@ import { expandFolderTemplate } from "./shared";
   }
 
   /**
-   * EMWUI 3 の #autoaddepg 画面で初期ロード完了後に新規追加ボタンを押し、サイドパネルが開いて初期化されるまで待機する
+   * EMWUI 3 の開いているサイドパネルを閉じる（既存タブ再利用時の前回入力残り防止）
+   * @param sidePanel 対象の #sidePanel dialog 要素
+   */
+  async function closeEmwui3SidePanelIfOpen(sidePanel: HTMLDialogElement | null): Promise<void> {
+    if (!sidePanel || !sidePanel.open) {
+      return;
+    }
+
+    const closeBtn = Array.from(sidePanel.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) =>
+        (btn.getAttribute("@click") || "").includes("sidePanel.close") ||
+        btn.querySelector("i")?.textContent?.trim() === "close"
+    );
+    if (closeBtn) {
+      closeBtn.click();
+    } else {
+      sidePanel.close();
+      sidePanel.previousElementSibling?.classList.remove("active");
+    }
+
+    const closeStart = Date.now();
+    while (sidePanel.open && Date.now() - closeStart < 500) {
+      await delay(30);
+    }
+    await nextFrame();
+  }
+
+  /**
+   * EMWUI 3 の #autoaddepg 画面で新規追加ボタンを押し、サイドパネルが開いて初期化されるまで待機する
    * @param timeoutMs サイドパネル展開の最大待機ミリ秒
+   * @param reusedTab 既存タブ再利用かどうか
    * @returns 開いたサイドパネルと各タブコンテナ、タイムアウト時は null
    */
-  async function openEmwui3AutoAddSidePanel(timeoutMs = 8000): Promise<{
+  async function openEmwui3AutoAddSidePanel(
+    timeoutMs = 8000,
+    reusedTab = false
+  ): Promise<{
     sidePanel: HTMLDialogElement;
     searchInfo: HTMLElement;
     recSetting: HTMLElement;
@@ -1834,8 +1878,14 @@ import { expandFolderTemplate } from "./shared";
       window.location.hash = "#autoaddepg";
     }
 
-    // 初回ロードおよび SSE 初回同期の完了前に開くと restoreSidePanel() で閉じられるため先に待機する
-    await waitForEmwui3InitialLoad(20000);
+    // 初回ロード（または既存タブのページ遷移・再接続同期）完了を待機する
+    await waitForEmwui3InitialLoad(reusedTab ? 10000 : 20000, reusedTab);
+
+    // 既存タブ再利用時に前回のサイドパネルが開いたままの場合は、一度閉じてクリーンな新規フォームを開く
+    if (reusedTab) {
+      const currentPanel = document.querySelector<HTMLDialogElement>("#sidePanel");
+      await closeEmwui3SidePanelIfOpen(currentPanel);
+    }
 
     const start = Date.now();
     let lastClickAt = 0;
@@ -1873,7 +1923,7 @@ import { expandFolderTemplate } from "./shared";
         }
       }
 
-      await delay(150);
+      await delay(100);
     }
 
     return null;
@@ -2522,7 +2572,8 @@ import { expandFolderTemplate } from "./shared";
     }
 
     if (variant === "emwui3") {
-      const opened = await openEmwui3AutoAddSidePanel(8000);
+      const task = response.task as PendingTask;
+      const opened = await openEmwui3AutoAddSidePanel(8000, Boolean(task.reusedTab));
       if (!opened) {
         showResultBanner(
           "自動入力できませんでした",
@@ -2532,7 +2583,7 @@ import { expandFolderTemplate } from "./shared";
         return;
       }
       await applyAutoReserveToEmwui3(
-        response.task as PendingTask,
+        task,
         opened.sidePanel,
         opened.searchInfo,
         opened.recSetting
