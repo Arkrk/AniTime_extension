@@ -642,7 +642,7 @@ export function OptionsApp() {
 
   if (!loaded) {
     return (
-      <div className="min-h-screen bg-background text-foreground flex items-center justify-center text-sm text-muted-foreground">
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center text-sm">
         設定を読み込んでいます...
       </div>
     );
@@ -662,7 +662,7 @@ export function OptionsApp() {
       </header>
 
       <main className="px-4 pt-4 pb-28 md:px-8 md:pt-8 w-full">
-        <div className="max-w-[830px] mx-auto w-full">
+        <div className="max-w-207.5 mx-auto w-full">
         <h1 className="text-3xl md:text-4xl font-bold my-4 mb-8 tracking-tight">設定</h1>
 
         <div className="space-y-8">
@@ -1886,7 +1886,7 @@ export function OptionsApp() {
       {/* スティッキー下部アクションバー */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/85 backdrop-blur-md">
         <div className="px-4 md:px-8 py-3 w-full">
-        <div className="max-w-[830px] mx-auto w-full flex flex-wrap items-center justify-between gap-2">
+        <div className="max-w-207.5 mx-auto w-full flex flex-wrap items-center justify-between gap-2">
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button type="button" variant="destructive" size="sm">
@@ -1943,7 +1943,7 @@ export function OptionsApp() {
 
             <Button type="button" size="sm" onClick={() => void handleSaveAll()} disabled={saving}>
               <Save />
-              {saving ? "保存中..." : "設定を保存"}
+              {saving ? "保存中..." : "変更を保存"}
             </Button>
           </div>
         </div>

@@ -184,8 +184,8 @@ export const FOLDER_MACRO_DEFINITIONS: ReadonlyArray<{
   { token: "{seasonJp}", label: "放送開始クール (季節)", example: "2026春" },
   { token: "{year}", label: "放送開始年 (4桁)", example: "2026" },
   { token: "{month}", label: "放送開始月", example: "4" },
-  { token: "{monthPadded}", label: "放送開始月 (ゼロ埋めなし)", example: "4" },
-  { token: "{title}", label: "作品名 (正規化前・Windows安全化)", example: "Re：ゼロから始める異世界生活（第4期）" },
+  { token: "{monthPadded}", label: "放送開始月 (2桁)", example: "04" },
+  { token: "{title}", label: "作品名", example: "Re：ゼロから始める異世界生活（第4期）" },
 ];
 
 /**
@@ -381,8 +381,8 @@ function getSeasonJpLabel(month: number): string {
 /**
  * フォルダ名テンプレート内の AniTime 独自マクロ（放送開始クール・作品名）を展開する
  * - seasonJp は「2026春」形式
- * - monthPadded はゼロ埋めなし（1〜12）
- * - title には括弧除去前の rawWorkName を使用し、Windows フォルダ禁止文字のみ正規化
+ * - monthPadded は2桁ゼロ埋め（01〜12）
+ * - title には括弧除去前の rawWorkName を使用し、Windows フォルダ禁止文字を置換
  * @param template ユーザーが設定したフォルダ名テンプレート
  * @param context 作品名および放送開始クール情報
  * @returns マクロ展開済みのフォルダパス
@@ -421,7 +421,7 @@ export function expandFolderTemplate(
     "{seasonJp}": seasonJpStr,
     "{year}": yearStr,
     "{month}": monthStr,
-    "{monthPadded}": monthStr,
+    "{monthPadded}": monthTwoDigit,
     "{title}": safeTitle,
   };
 

@@ -152,8 +152,8 @@ export function RecFolderPresetSheet({
                 <span className="font-mono text-foreground font-medium">{expandedPreview}</span>
               </div>
               <FieldDescription>
-                <code>{"{title}"}</code> には括弧除去前の作品名が入り、Windows のフォルダ禁止文字（
-                <code>\ / : * ? &quot; &lt; &gt; |</code>・末尾ドット等）は全角文字等へ自動正規化されます。
+                Windows のフォルダ禁止文字（
+                <code>\ / : * ? &quot; &lt; &gt; |</code>・末尾ドット等）は全角文字等へ自動で置換されます。
               </FieldDescription>
             </Field>
 
