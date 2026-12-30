@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AniTime EDCB 自動予約連携",
-  "version": "0.1.0",
-  "description": "AniTime の番組一覧から EDCB Material WebUI（EMWUI）のキーワード自動予約ページを自動で開いてフォーム入力します。",
+  "version": "0.2.0",
+  "description": "AniTime から EDCB Material WebUI のキーワード自動予約画面に自動入力するブラウザ拡張機能",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

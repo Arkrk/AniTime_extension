@@ -1,8 +1,8 @@
 {
   "name": "anitime-edcb-extension",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "AniTime の番組一覧から EDCB Material WebUI（EMWUI / EMWUI 3）のキーワード自動予約フォームを自動入力する Chromium 拡張機能",
+  "description": "AniTime から EDCB Material WebUI のキーワード自動予約画面に自動入力するブラウザ拡張機能",
   "scripts": {
     "generate-map": "node scripts/generate-anitime-service-map.mjs",
     "typecheck": "tsc --noEmit",
