@@ -47,9 +47,29 @@ declare namespace chrome {
       remove(keys: string | string[]): Promise<void>;
     }
 
+    interface StorageChange {
+      oldValue?: unknown;
+      newValue?: unknown;
+    }
+
     const sync: StorageArea;
     const local: StorageArea;
     const session: StorageArea;
+
+    const onChanged: {
+      addListener(
+        callback: (
+          changes: Record<string, StorageChange>,
+          areaName: "sync" | "local" | "session" | "managed"
+        ) => void
+      ): void;
+      removeListener(
+        callback: (
+          changes: Record<string, StorageChange>,
+          areaName: "sync" | "local" | "session" | "managed"
+        ) => void
+      ): void;
+    };
   }
 
   namespace permissions {

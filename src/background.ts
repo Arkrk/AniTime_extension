@@ -252,7 +252,7 @@ async function handleOpenAutoReserve(
 
   // 短時間の連打・重複リクエストを制限し、意図しない大量タブ起動や連続登録を防止する
   if (
-    Object.prototype.hasOwnProperty.call(rateLimit.recentRequestIds, payload.requestId) ||
+    Object.hasOwn(rateLimit.recentRequestIds, payload.requestId) ||
     now - rateLimit.lastOpenRequestAt < MIN_REQUEST_INTERVAL_MS
   ) {
     return {

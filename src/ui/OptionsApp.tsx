@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ExternalLink,
@@ -50,11 +50,13 @@ import {
 } from "@/components/ui/empty";
 import {
   DEFAULT_EXTENSION_SETTINGS,
+  STORAGE_KEY_SETTINGS,
   expandFolderTemplate,
   isBuiltInHostOriginPattern,
   loadImportedServices,
   loadSettings,
   normalizeEmwuiAutoAddUrl,
+  sanitizeSettings,
   saveImportedServices,
   saveSettings,
   type ChannelMappingRule,
@@ -309,13 +311,54 @@ export function OptionsApp() {
   const [folderSheetTarget, setFolderSheetTarget] = useState<"main" | "partial">("main");
   const [editingFolderIndex, setEditingFolderIndex] = useState<number | null>(null);
 
+  const hasUnsavedChangesRef = useRef(false);
+
   useEffect(() => {
-    void Promise.all([loadSettings(), loadImportedServices()]).then(([s, imported]) => {
-      setSettings(s);
-      setSavedSettings(s);
-      setImportedServices(imported);
-      setLoaded(true);
-    });
+    let cancelled = false;
+
+    const initialize = async () => {
+      try {
+        const [s, imported] = await Promise.all([loadSettings(), loadImportedServices()]);
+        if (cancelled) {
+          return;
+        }
+        setSettings(s);
+        setSavedSettings(s);
+        setImportedServices(imported);
+      } catch {
+        if (!cancelled) {
+          toast.error("設定の読み込みに失敗しました");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoaded(true);
+        }
+      }
+    };
+
+    void initialize();
+
+    // ポップアップ等から設定が更新された場合、未保存変更がなければ画面へ自動反映する
+    const handleStorageChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string
+    ) => {
+      if (areaName !== "local" || !Object.hasOwn(changes, STORAGE_KEY_SETTINGS)) {
+        return;
+      }
+      const next = sanitizeSettings(changes[STORAGE_KEY_SETTINGS]?.newValue);
+      setSavedSettings(next);
+      if (!hasUnsavedChangesRef.current) {
+        setSettings(next);
+      }
+    };
+
+    chrome.storage.onChanged?.addListener(handleStorageChange);
+
+    return () => {
+      cancelled = true;
+      chrome.storage.onChanged?.removeListener(handleStorageChange);
+    };
   }, []);
 
   const importedServiceById = useMemo(() => {
@@ -405,6 +448,10 @@ export function OptionsApp() {
     () => JSON.stringify(settings) !== JSON.stringify(savedSettings),
     [settings, savedSettings]
   );
+
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
 
   /**
    * 現在の設定をストレージへ保存し、必要な EMWUI ホスト権限を確認・適用する
@@ -679,7 +726,13 @@ export function OptionsApp() {
                                 toast.error(normalized.error);
                                 return;
                               }
-                              void chrome.tabs.create({ url: normalized.url, active: true });
+                              void (async () => {
+                                try {
+                                  await chrome.tabs.create({ url: normalized.url, active: true });
+                                } catch {
+                                  toast.error("タブを開けませんでした");
+                                }
+                              })();
                             }}
                           >
                             <ExternalLink />
@@ -737,12 +790,22 @@ export function OptionsApp() {
             <div className="bg-primary-foreground rounded-2xl border overflow-hidden divide-y divide-border">
               <div className="p-4 flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-medium text-base">自動入力時にメッセージを表示</h3>
-                  <p className="text-sm text-muted-foreground mt-1">
+                  <Label
+                    htmlFor="setting-show-autofill-banner"
+                    className="font-medium text-base cursor-pointer"
+                  >
+                    自動入力時にメッセージを表示
+                  </Label>
+                  <p
+                    id="setting-show-autofill-banner-desc"
+                    className="text-sm text-muted-foreground mt-1"
+                  >
                     EMWUI へ自動入力した際に画面右下へ確認メッセージを表示します（警告発生時は設定に関わらず表示します）。
                   </p>
                 </div>
                 <Switch
+                  id="setting-show-autofill-banner"
+                  aria-describedby="setting-show-autofill-banner-desc"
                   checked={settings.showAutofillBanner}
                   onCheckedChange={(checked) =>
                     setSettings((prev) => ({ ...prev, showAutofillBanner: checked }))
@@ -752,14 +815,22 @@ export function OptionsApp() {
 
               <div className="p-4 flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-medium text-base">
+                  <Label
+                    htmlFor="setting-auto-submit"
+                    className="font-medium text-base cursor-pointer"
+                  >
                     自動入力後に自動で「追加」ボタンを押す
-                  </h3>
-                  <p className="text-sm text-muted-foreground mt-1">
+                  </Label>
+                  <p
+                    id="setting-auto-submit-desc"
+                    className="text-sm text-muted-foreground mt-1"
+                  >
                     フォーム入力完了後に EMWUI の「追加」ボタンを自動で押します（警告発生時を除く）。
                   </p>
                 </div>
                 <Switch
+                  id="setting-auto-submit"
+                  aria-describedby="setting-auto-submit-desc"
                   checked={settings.autoSubmit}
                   onCheckedChange={(checked) =>
                     setSettings((prev) => ({ ...prev, autoSubmit: checked }))
@@ -775,12 +846,16 @@ export function OptionsApp() {
                   >
                     常に新しいタブで開く
                   </Label>
-                  <p className="text-sm text-muted-foreground mt-1">
+                  <p
+                    id="setting-always-open-new-tab-desc"
+                    className="text-sm text-muted-foreground mt-1"
+                  >
                     EMWUI を開いている既存のタブを再利用せず、常に新しいタブで開きます。
                   </p>
                 </div>
                 <Switch
                   id="setting-always-open-new-tab"
+                  aria-describedby="setting-always-open-new-tab-desc"
                   checked={settings.alwaysOpenNewTab}
                   onCheckedChange={(checked) =>
                     setSettings((prev) => ({ ...prev, alwaysOpenNewTab: checked }))
@@ -844,14 +919,22 @@ export function OptionsApp() {
               {/* ジャンル絞り込み */}
               <div className="p-4 flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-medium text-base">
+                  <Label
+                    htmlFor="setting-default-anime-genre"
+                    className="font-medium text-base cursor-pointer"
+                  >
                     ジャンル絞り込みを「アニメ／特撮」に設定
-                  </h3>
-                  <p className="text-sm text-muted-foreground mt-1">
+                  </Label>
+                  <p
+                    id="setting-default-anime-genre-desc"
+                    className="text-sm text-muted-foreground mt-1"
+                  >
                     アニメ以外の番組は、この設定に関わらずジャンル未指定となります。
                   </p>
                 </div>
                 <Switch
+                  id="setting-default-anime-genre"
+                  aria-describedby="setting-default-anime-genre-desc"
                   checked={settings.defaultAnimeGenre}
                   onCheckedChange={(checked) =>
                     setSettings((prev) => ({ ...prev, defaultAnimeGenre: checked }))
@@ -862,12 +945,22 @@ export function OptionsApp() {
               {/* メインチャンネルのみを選択 */}
               <div className="p-4 flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-medium text-base">メインチャンネルのみを選択</h3>
-                  <p className="text-sm text-muted-foreground mt-1">
+                  <Label
+                    htmlFor="setting-primary-only"
+                    className="font-medium text-base cursor-pointer"
+                  >
+                    メインチャンネルのみを選択
+                  </Label>
+                  <p
+                    id="setting-primary-only-desc"
+                    className="text-sm text-muted-foreground mt-1"
+                  >
                     同一局に複数サブチャンネルがある場合、メインチャンネル（先頭1件）のみを選択します。
                   </p>
                 </div>
                 <Switch
+                  id="setting-primary-only"
+                  aria-describedby="setting-primary-only-desc"
                   checked={settings.serviceMatchMode === "primary_only"}
                   onCheckedChange={(checked) =>
                     setSettings((prev) => ({
@@ -881,14 +974,22 @@ export function OptionsApp() {
               {/* スカパー！プレミアムサービスのチャンネルを選択 */}
               <div className="p-4 flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-medium text-base">
+                  <Label
+                    htmlFor="setting-select-premium"
+                    className="font-medium text-base cursor-pointer"
+                  >
                     スカパー！プレミアムサービスのチャンネルを選択
-                  </h3>
-                  <p className="text-sm text-muted-foreground mt-1">
+                  </Label>
+                  <p
+                    id="setting-select-premium-desc"
+                    className="text-sm text-muted-foreground mt-1"
+                  >
                     スカパー！プレミアムサービスの専門チャンネルがある場合に優先して選択します。
                   </p>
                 </div>
                 <Switch
+                  id="setting-select-premium"
+                  aria-describedby="setting-select-premium-desc"
                   checked={settings.selectPremiumService}
                   onCheckedChange={(checked) =>
                     setSettings((prev) => ({

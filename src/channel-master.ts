@@ -143,7 +143,7 @@ export function getGroupedAniTimeChannels(): GroupedAniTimeChannels[] {
   return Array.from(groups.values())
     .map((group) => ({
       ...group,
-      channels: [...group.channels].sort((a, b) => a.order - b.order),
+      channels: group.channels.toSorted((a, b) => a.order - b.order),
     }))
-    .sort((a, b) => a.order - b.order);
+    .toSorted((a, b) => a.order - b.order);
 }

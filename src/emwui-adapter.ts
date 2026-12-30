@@ -3,101 +3,22 @@
  * ビルド時に esbuild で単一 IIFE（クラシック script）へバンドルされる
  */
 import { ANITIME_SERVICE_ID_MAP } from "./generated/anitime-service-map";
-import { expandFolderTemplate } from "./shared";
+import {
+  expandFolderTemplate,
+  type AutoReservePayload,
+  type ChannelMappingRule,
+  type ChannelTarget,
+  type DateListRule,
+  type DayOfWeekJa,
+  type ExtensionSettings,
+  type PendingAutoReserveTask,
+  type RecFolderPresetSetting,
+  type ServiceMatchMode,
+  type TriStateSetting,
+} from "./shared";
 
 (() => {
-  type TriStateSetting = "default" | "on" | "off";
-  type ServiceMatchMode = "all_subchannels" | "primary_only";
-  type DurationMaxMode = "fixed" | "program_duration";
-  type DayOfWeekJa = "日" | "月" | "火" | "水" | "木" | "金" | "土";
-
-  interface DateListRule {
-    mode: "range" | "days";
-    startDayOfWeek: DayOfWeekJa;
-    endDayOfWeek: DayOfWeekJa;
-    days: DayOfWeekJa[];
-    startTime: string;
-    endTime: string;
-  }
-
-  interface ChannelMappingRule {
-    sourceName: string;
-    targets: string[];
-  }
-
-  interface RecFolderPresetSetting {
-    recFolder: string;
-    writePlugIn: string;
-    recNamePlugIn: string;
-    recNameOption: string;
-  }
-
-  interface ExtensionSettings {
-    showAutofillBanner: boolean;
-    autoSubmit: boolean;
-    serviceMatchMode: ServiceMatchMode;
-    selectPremiumService?: boolean;
-    channelMappings: ChannelMappingRule[];
-    notKey: string;
-    regExpFlag: boolean;
-    aimaiFlag: boolean;
-    titleOnlyFlag: boolean;
-    caseFlag: boolean;
-    defaultAnimeGenre: boolean;
-    dateListRules: DateListRule[];
-    notDateFlag: boolean;
-    freeCAFlag: "" | "0" | "1" | "2";
-    chkDurationMin: number | null;
-    chkDurationMaxMode: DurationMaxMode;
-    chkDurationMax: number | null;
-    chkDurationMaxMultiplier: number;
-    chkRecEnd: boolean;
-    chkRecNoService: boolean;
-    chkRecDay: number | null;
-    presetID: string;
-    recMode: "" | "0" | "1" | "2" | "3" | "4" | "5";
-    tuijyuuFlag: TriStateSetting;
-    priority: "" | "1" | "2" | "3" | "4" | "5";
-    pittariFlag: TriStateSetting;
-    useDefMarginFlag: TriStateSetting;
-    startMargin: number | null;
-    endMargin: number | null;
-    serviceMode: TriStateSetting;
-    serviceMode_1: boolean;
-    serviceMode_2: boolean;
-    recFolderPresets: RecFolderPresetSetting[];
-    partialRecFlag: TriStateSetting;
-    partialRecFolderPresets: RecFolderPresetSetting[];
-    continueRecFlag: TriStateSetting;
-    tunerID: string;
-    suspendMode: "" | "0" | "1" | "2" | "3" | "4";
-    rebootFlag: TriStateSetting;
-    batFilePath: string;
-    batFileTag: string;
-  }
-
-  interface ChannelTarget {
-    channelName: string;
-    areaName: string | null;
-  }
-
-  interface AutoReservePayload {
-    version: 1;
-    requestId: string;
-    keyword: string;
-    rawWorkName: string;
-    seasonYear: number | null;
-    seasonMonth: number | null;
-    durationMinutes: number | null;
-    channels: ChannelTarget[];
-    colorId: number | null;
-  }
-
-  interface PendingTask {
-    reusedTab?: boolean;
-    payload: AutoReservePayload;
-    settings: ExtensionSettings;
-  }
+  type PendingTask = Pick<PendingAutoReserveTask, "reusedTab" | "payload" | "settings">;
 
   interface MdlElement extends HTMLElement {
     MaterialTextfield?: { change: (value: string) => void; checkDirty?: () => void; checkDisabled?: () => void };
@@ -339,35 +260,6 @@ import { expandFolderTemplate } from "./shared";
         ""
       )
       .replace(/[1-9]$/, "");
-  }
-
-  /**
-   * 指定された CSS セレクタの要素が DOM に現れるまで待機する
-   * @param selector 待機対象セレクタ
-   * @param timeoutMs 最大待機ミリ秒
-   * @returns 見つかった要素、タイムアウト時は null
-   */
-  function waitForElement<T extends Element>(selector: string, timeoutMs = 3000): Promise<T | null> {
-    const existing = document.querySelector<T>(selector);
-    if (existing) {
-      return Promise.resolve(existing);
-    }
-
-    return new Promise((resolve) => {
-      const start = Date.now();
-      const timer = window.setInterval(() => {
-        const found = document.querySelector<T>(selector);
-        if (found) {
-          window.clearInterval(timer);
-          resolve(found);
-          return;
-        }
-        if (Date.now() - start >= timeoutMs) {
-          window.clearInterval(timer);
-          resolve(null);
-        }
-      }, 50);
-    });
   }
 
   /**
@@ -858,8 +750,8 @@ import { expandFolderTemplate } from "./shared";
 
     const host = document.createElement("div");
     host.id = "anitime-edcb-autofill-banner";
-    host.setAttribute("role", "status");
-    host.setAttribute("aria-live", "polite");
+    host.setAttribute("role", hasWarnings ? "alert" : "status");
+    host.setAttribute("aria-live", hasWarnings ? "assertive" : "polite");
     Object.assign(host.style, {
       position: "fixed",
       right: "16px",
@@ -962,6 +854,13 @@ import { expandFolderTemplate } from "./shared";
       .card.is-closing {
         animation: anitime-toast-out ${EXIT_ANIMATION_MS}ms ease forwards;
         pointer-events: none;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .card,
+        .card.is-closing {
+          animation: none;
+        }
       }
 
       .header {
